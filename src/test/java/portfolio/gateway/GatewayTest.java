@@ -7,13 +7,15 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 public final class GatewayTest {
     public static void main(String[] args) throws Exception {
         breakerRecovery(); cacheExpiryAndCapacity(); singleFlight(); timeoutCancellation();
-        bodyBoundaryAndDecoding(); bodyOverflowCancellation();
-        System.out.println("PASS: 6 Java invariants (breaker generations, cache bounds/TTL, coalescing, deadline cancellation, body byte boundary/decoding, overflow cancellation)");
+        bodyBoundaryAndDecoding(); bodyOverflowCancellation(); lateCompletionRecovery();
+        System.out.println("PASS: 7 Java invariants (breaker generations, cache bounds/TTL, coalescing, deadline cancellation, body byte boundary/decoding, overflow cancellation, late completion isolation/recovery)");
     }
     static void check(boolean value, String message) { if (!value) throw new AssertionError(message); }
     static CircuitBreaker breaker() { return new CircuitBreaker(5, Duration.ofSeconds(1), System::nanoTime); }
@@ -60,6 +62,63 @@ public final class GatewayTest {
             try { service.resolve("A"); throw new AssertionError("must timeout"); } catch (QuoteService.Unavailable expected) {}
             check(cancelled.await(1, TimeUnit.SECONDS), "cancel backend work");
             check(service.cacheSize() == 0 && service.timeouts.sum() == 1, "no timeout cached");
+        }
+    }
+    static void lateCompletionRecovery() throws Exception {
+        AtomicLong now = new AtomicLong();
+        var circuit = new CircuitBreaker(1, Duration.ofNanos(10), now::get);
+        CountDownLatch entered = new CountDownLatch(1), interrupted = new CountDownLatch(1), releaseLate = new CountDownLatch(1);
+        AtomicReference<Thread> lateThread = new AtomicReference<>();
+        AtomicInteger calls = new AtomicInteger(), active = new AtomicInteger(), peak = new AtomicInteger();
+        var service = new QuoteService(symbol -> {
+            peak.accumulateAndGet(active.incrementAndGet(), Math::max);
+            try {
+                if (calls.incrementAndGet() == 1) {
+                    lateThread.set(Thread.currentThread()); entered.countDown();
+                    // Deliberately uncooperative fixture; the release latch always ends it during cleanup.
+                    for (;;) {
+                        try { releaseLate.await(); break; }
+                        catch (InterruptedException ignored) { interrupted.countDown(); }
+                    }
+                    return "late";
+                }
+                return "fresh";
+            } finally { active.decrementAndGet(); }
+        }, circuit, Duration.ofSeconds(3), Duration.ofMinutes(1), 2, now::get);
+        var clients = Executors.newVirtualThreadPerTaskExecutor();
+        try {
+            var results = new ArrayList<Future<QuoteService.Result>>();
+            results.add(clients.submit(() -> service.resolve("LATE")));
+            check(entered.await(2, TimeUnit.SECONDS), "late backend entered");
+            for (int i = 0; i < 3; i++) results.add(clients.submit(() -> service.resolve("LATE")));
+            long stop = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (service.shared.sum() < 3 && System.nanoTime() - stop < 0) Thread.yield();
+            check(service.shared.sum() == 3, "followers joined the load before its deadline");
+            for (var result : results) {
+                try { result.get(5, TimeUnit.SECONDS); throw new AssertionError("timed-out group must fail"); }
+                catch (ExecutionException expected) { check(expected.getCause() instanceof QuoteService.Unavailable, "shared callers fail as unavailable"); }
+            }
+            check(interrupted.await(2, TimeUnit.SECONDS), "cancellation reached the uncooperative backend");
+            check(lateThread.get().isAlive() && active.get() == 1, "caller failure did not terminate backend work");
+            check(service.cacheSize() == 0 && service.timeouts.sum() == 1 && service.upstreamCalls.sum() == 1, "failed shared load is not cached or counted per follower");
+            check(circuit.state() == CircuitBreaker.State.OPEN, "deadline opens the circuit");
+
+            now.set(11); // Advance the injected cooldown clock; no wall-clock recovery sleep.
+            var recovered = service.resolve("LATE");
+            check(recovered.source().equals("MISS") && recovered.json().equals("fresh"), "new flight recovers with fresh data");
+            check(circuit.state() == CircuitBreaker.State.CLOSED && peak.get() == 2, "recovery overlaps the still-running old backend");
+            releaseLate.countDown();
+            lateThread.get().join(2000);
+            check(!lateThread.get().isAlive() && active.get() == 0, "old backend task actually exited");
+            var cached = service.resolve("LATE");
+            check(cached.source().equals("HIT") && cached.json().equals("fresh"), "late completion cannot overwrite the recovered cache");
+            check(circuit.state() == CircuitBreaker.State.CLOSED && service.timeouts.sum() == 1 &&
+                service.upstreamCalls.sum() == 2 && service.misses.sum() == 2, "late completion cannot disturb recovered circuit or outcomes");
+        } finally {
+            releaseLate.countDown(); clients.shutdownNow(); service.close();
+            check(clients.awaitTermination(5, TimeUnit.SECONDS), "test callers drained");
+            Thread late = lateThread.get();
+            if (late != null) { late.join(2000); check(!late.isAlive(), "test backend drained"); }
         }
     }
     static final class Subscription implements Flow.Subscription {
