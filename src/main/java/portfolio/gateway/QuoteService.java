@@ -18,13 +18,19 @@ public final class QuoteService implements AutoCloseable {
     private final long ttlNanos;
     private final LongSupplier clock;
     private final int capacity;
+    private final int backendLimit;
+    private final Semaphore backendSlots;
     private final Map<String, Entry> cache = new LinkedHashMap<>(16, .75f, true);
     private final ConcurrentMap<String, CompletableFuture<String>> inFlight = new ConcurrentHashMap<>();
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
-    public final LongAdder hits = new LongAdder(), misses = new LongAdder(), shared = new LongAdder(), timeouts = new LongAdder(), upstreamCalls = new LongAdder();
+    public final LongAdder hits = new LongAdder(), misses = new LongAdder(), shared = new LongAdder(), timeouts = new LongAdder(), upstreamCalls = new LongAdder(), backendRejected = new LongAdder();
     public QuoteService(Backend backend, CircuitBreaker breaker, Duration deadline, Duration ttl, int capacity, LongSupplier clock) {
-        if (capacity < 1 || deadline.isNegative() || deadline.isZero() || ttl.isNegative()) throw new IllegalArgumentException();
+        this(backend, breaker, deadline, ttl, capacity, 64, clock);
+    }
+    public QuoteService(Backend backend, CircuitBreaker breaker, Duration deadline, Duration ttl, int capacity, int backendLimit, LongSupplier clock) {
+        if (capacity < 1 || backendLimit < 1 || deadline.isNegative() || deadline.isZero() || ttl.isNegative()) throw new IllegalArgumentException();
         this.backend = backend; this.breaker = breaker; this.deadline = deadline; this.ttlNanos = ttl.toNanos(); this.capacity = capacity; this.clock = clock;
+        this.backendLimit = backendLimit; this.backendSlots = new Semaphore(backendLimit);
     }
     public Result resolve(String symbol) {
         synchronized (cache) {
@@ -40,7 +46,8 @@ public final class QuoteService implements AutoCloseable {
             catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new Unavailable("interrupted"); }
             catch (ExecutionException | TimeoutException e) { throw new Unavailable("upstream unavailable"); }
         }
-        Future<String> work = null;
+        BackendTask<String> work = null;
+        boolean reserved = false;
         CircuitBreaker.Permit permit = null;
         try {
             // Recheck after becoming leader: another leader may have just filled the cache.
@@ -50,10 +57,14 @@ public final class QuoteService implements AutoCloseable {
                     hits.increment(); candidate.complete(value.json()); return new Result(value.json(), "HIT");
                 }
             }
+            if (!backendSlots.tryAcquire()) { backendRejected.increment(); throw new Unavailable("upstream capacity unavailable"); }
+            reserved = true;
             permit = breaker.permit();
             if (permit == null) throw new Unavailable("circuit open");
             misses.increment();
-            work = executor.submit(() -> { upstreamCalls.increment(); return backend.fetch(symbol); });
+            work = new BackendTask<>(() -> { upstreamCalls.increment(); return backend.fetch(symbol); }, backendSlots::release);
+            reserved = false; // The task now owns release, including rejection/cancellation before run().
+            executor.execute(work);
             String json = work.get(deadline.toMillis(), TimeUnit.MILLISECONDS);
             breaker.success(permit);
             synchronized (cache) {
@@ -68,15 +79,21 @@ public final class QuoteService implements AutoCloseable {
             Thread.currentThread().interrupt(); if (permit != null) breaker.failure(permit); candidate.completeExceptionally(e); throw new Unavailable("interrupted");
         } catch (ExecutionException e) {
             breaker.failure(permit); candidate.completeExceptionally(e.getCause()); throw new Unavailable("upstream unavailable");
+        } catch (RejectedExecutionException e) {
+            if (permit != null) breaker.abandon(permit);
+            candidate.completeExceptionally(e); throw new Unavailable("service shutting down");
         } catch (RuntimeException e) {
             if (permit != null) breaker.failure(permit);
             candidate.completeExceptionally(e); throw e;
         } finally {
             if (work != null && !work.isDone()) work.cancel(true);
+            if (reserved) backendSlots.release();
             inFlight.remove(symbol, candidate);
         }
     }
     public int cacheSize() { synchronized (cache) { return cache.size(); } }
+    public int backendInFlight() { return backendLimit - backendSlots.availablePermits(); }
+    public int backendLimit() { return backendLimit; }
     public CircuitBreaker.State circuitState() { return breaker.state(); }
     public void close() { executor.shutdownNow(); }
 }

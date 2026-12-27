@@ -1,6 +1,6 @@
 # Latency Gateway
 
-A Java 21 HTTP quote-lookup gateway that bounds active request work and prevents repeated lookups from overwhelming an upstream. It combines virtual threads, a bounded TTL/LRU cache, single-flight loading, an upstream deadline, and a circuit breaker with one recovery probe.
+A Java 21 HTTP quote-lookup gateway that bounds active request work and admitted local backend operations. It combines virtual threads, a bounded TTL/LRU cache, single-flight loading, a backend-operation budget, an upstream deadline, and a circuit breaker with one recovery probe.
 
 **Portfolio focus:** latency-sensitive JVM services, concurrency correctness, resilience, measurable performance, and Kubernetes operations. Default prices and failures are synthetic; this is a systems demonstration.
 
@@ -31,8 +31,10 @@ flowchart LR
     R[Validate GET and symbol] --> B[Try request bulkhead]
     B --> C[Bounded TTL cache]
     C -->|miss| S[Single-flight lookup]
-    S --> P[Circuit permit]
-    P --> U[Upstream under deadline]
+    S --> L[Try backend slot]
+    L --> P[Circuit permit]
+    P --> U[Backend call under deadline]
+    L -->|full| F
     U --> C
     B -->|full| F[503 + Retry-After]
     P -->|open| F
@@ -46,6 +48,7 @@ Generation-tagged circuit permits stop old successes/failures from changing a ne
 |---|---|---|
 | `PORT` | 8080 | HTTP listener |
 | `MAX_IN_FLIGHT` | 64 | Active quote work limit |
+| `MAX_BACKEND_IN_FLIGHT` | 64 | Per-process reserved/running local backend-operation limit |
 | `UPSTREAM_TIMEOUT_MS` | 120 | Loader deadline |
 | `CACHE_TTL_MS` | 2000 | Cache lifetime; 0 disables reuse |
 | `CACHE_CAPACITY` | 256 | Maximum cache entries |
@@ -56,7 +59,11 @@ The HTTP upstream receives `?symbol=...` (or an appended query argument). It mus
 
 Oversized, truncated and non-200 responses return HTTP 503 and never enter the cache. The JDK handler retains its charset selection and decoding behavior. The limit bounds accumulated payload bytes; transport buffers, decoded Strings and concurrent requests consume additional memory. It does not validate a JSON schema or limit accepted inbound connections. Deadline cancellation requires the upstream operation to honor interruption; cancellation is not a guarantee that arbitrary external work has stopped. The synthetic backend and JDK HTTP call support interruption. See [the response-body decision](docs/adr-upstream-body-limit.md).
 
-A directed [late-completion recovery check](docs/adr-late-completion.md) holds a backend that deliberately ignores interruption. One deadline fails the leader and three followers; a replacement then succeeds while the old backend is still running. After the old task actually exits, the fresh cache entry and recovered circuit remain intact. This validates outcome isolation for that order. It also observes overlapping backend work after caller failure: the handler semaphore does not establish a separate budget retained until backend execution ends. The [session walkthrough](docs/development-2026-12-24.md) records the test and limits; production admission behavior is unchanged.
+A directed [late-completion recovery check](docs/adr-late-completion.md) holds a backend that deliberately ignores interruption. One deadline fails the leader and three followers; a replacement then succeeds while the old backend is still running. After the old task actually exits, the fresh cache entry and recovered circuit remain intact. This validates outcome isolation for that order. It also observes overlapping backend work after caller failure: the handler semaphore does not establish a separate budget retained until backend execution ends. The [original session walkthrough](docs/development-2026-12-24.md) records that experiment; the separate budget below now bounds admitted local backend operations.
+
+A separate backend budget now retains each admitted slot until its task actually exits, or refunds a task cancelled before execution. Full capacity rejects new miss leaders with HTTP 503 without taking a circuit probe; cache hits and coalesced followers need no additional backend slot. Shutdown and timeout cannot refund a slot while its backend keeps ignoring interruption. This bounds local invocations per service instance, including reservations; it does not stop detached or remote-side work or bound every connection/thread object. All held slots can remain occupied indefinitely. The [admission decision](docs/adr-backend-admission.md) explains this availability tradeoff and neutral probe abandonment.
+
+Metrics expose `gateway_backend_in_flight` (reservations plus running tasks), `gateway_backend_limit`, and `gateway_backend_capacity_rejections_total` (leader capacity refusals). Configure the chart through `config.maxBackendInFlight`. The [admission walkthrough](docs/development-2026-12-27.md) records cancellation, recovery and shutdown evidence.
 
 ## Measured results
 
@@ -75,4 +82,4 @@ helm upgrade --install demo helm/latency-gateway
 
 Use an image registry or load the image into your local cluster first. The chart includes CPU/memory settings, probes, Prometheus annotations, non-root execution, a read-only root filesystem, and a shutdown grace period. The default upstream remains synthetic. TLS/authentication, network admission limits, autoscaling, and real upstream credentials belong in a deployment-specific configuration.
 
-Seven Java checks verify cache expiration/bounds, single-flight concurrency, circuit generations/recovery, timeout cancellation, byte-boundary decoding, overflow cancellation and isolation of late completion after recovery. HTTP tests cover input validation, cache headers, deadlines, circuit opening/recovery, bulkhead rejection, health endpoints and metrics, plus real upstream fixed-length/chunked bodies, multibyte byte limits, interrupted responses and failure caching. Helm lint and template rendering pass. Docker and Kubernetes deployment were not executed locally. See [the concurrency ADR](docs/adr.md), [the operating runbook](docs/runbook.md) and [the development walkthrough](docs/development-2026-10-10.md).
+Eleven Java checks verify the seven existing cache/concurrency/circuit/deadline/body/late-completion invariants plus backend-task lifecycle, retained-slot recovery, shutdown retention and rejection/probe abandonment. HTTP tests cover input validation, cache headers, deadlines, circuit opening/recovery, bulkhead rejection, health endpoints and metrics, plus real upstream fixed-length/chunked bodies, multibyte byte limits, interrupted responses and failure caching. Helm lint and template rendering pass. Docker and Kubernetes deployment were not executed locally. See [the concurrency ADR](docs/adr.md), [the operating runbook](docs/runbook.md) and [the development walkthrough](docs/development-2026-10-10.md).

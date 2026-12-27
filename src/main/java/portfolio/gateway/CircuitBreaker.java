@@ -3,7 +3,7 @@ package portfolio.gateway;
 import java.time.Duration;
 import java.util.function.LongSupplier;
 
-/** One recovery probe at a time. Success/failure must be reported for every permit. */
+/** One recovery probe at a time. Report success, failure or local abandonment for every permit. */
 public final class CircuitBreaker {
     public enum State { CLOSED, OPEN, HALF_OPEN }
     public record Permit(long generation) {}
@@ -43,4 +43,9 @@ public final class CircuitBreaker {
         }
     }
     public synchronized State state() { return state; }
+    public synchronized void abandon(Permit permit) {
+        if (permit.generation() == generation && state == State.HALF_OPEN && probing) {
+            probing = false; generation++;
+        }
+    }
 }

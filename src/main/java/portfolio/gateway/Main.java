@@ -13,7 +13,8 @@ public final class Main {
     public static void main(String[] args) throws Exception {
         int port = setting("PORT", 8080), bulkhead = setting("MAX_IN_FLIGHT", 64), timeout = setting("UPSTREAM_TIMEOUT_MS", 120);
         int ttl = setting("CACHE_TTL_MS", 2000), capacity = setting("CACHE_CAPACITY", 256), mockDelay = setting("MOCK_DELAY_MS", 30);
-        if (port < 1 || port > 65535 || bulkhead < 1 || timeout < 1 || ttl < 0 || capacity < 1 || mockDelay < 0) throw new IllegalArgumentException("invalid configuration");
+        int backendLimit = setting("MAX_BACKEND_IN_FLIGHT", 64);
+        if (port < 1 || port > 65535 || bulkhead < 1 || backendLimit < 1 || timeout < 1 || ttl < 0 || capacity < 1 || mockDelay < 0) throw new IllegalArgumentException("invalid configuration");
         CircuitBreaker breaker = new CircuitBreaker(5, Duration.ofSeconds(2), System::nanoTime);
         String upstream = System.getenv("UPSTREAM_URL");
         QuoteService.Backend backend;
@@ -35,7 +36,7 @@ public final class Main {
                 return response.body();
             };
         }
-        QuoteService service = new QuoteService(backend, breaker, Duration.ofMillis(timeout), Duration.ofMillis(ttl), capacity, System::nanoTime);
+        QuoteService service = new QuoteService(backend, breaker, Duration.ofMillis(timeout), Duration.ofMillis(ttl), capacity, backendLimit, System::nanoTime);
         HttpServer server = HttpServer.create(new InetSocketAddress("0.0.0.0", port), 128);
         ExecutorService handlers = Executors.newVirtualThreadPerTaskExecutor(); server.setExecutor(handlers);
         Semaphore permits = new Semaphore(bulkhead);

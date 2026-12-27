@@ -22,6 +22,9 @@ public final class Metrics {
         s.append("gateway_requests_total{status=\"200\"} ").append(ok.sum()).append('\n');
         s.append("gateway_requests_total{status=\"503\"} ").append(unavailable.sum()).append('\n');
         s.append("gateway_bulkhead_rejections_total ").append(rejected.sum()).append('\n');
+        s.append("gateway_backend_capacity_rejections_total ").append(service.backendRejected.sum()).append('\n');
+        s.append("gateway_backend_in_flight ").append(service.backendInFlight()).append('\n');
+        s.append("gateway_backend_limit ").append(service.backendLimit()).append('\n');
         s.append("gateway_cache_hits_total ").append(service.hits.sum()).append('\n');
         s.append("gateway_cache_misses_total ").append(service.misses.sum()).append('\n');
         s.append("gateway_single_flight_waiters_total ").append(service.shared.sum()).append('\n');

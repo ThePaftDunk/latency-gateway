@@ -7,6 +7,7 @@
 5. Check cache TTL against freshness expectations. Compare equivalent cached/uncached workloads with explicit warmup and longer runs before making an SLO claim.
 6. During deployment, readiness drops before HTTP draining; keep the termination grace period longer than the drain interval. Verify rolling shutdown under your ingress behavior.
 7. The real HTTP upstream has a 65,536-byte response-body limit. Oversized, truncated and non-200 bodies become uncached upstream failures and contribute to the circuit breaker. Check upstream response sizes and transport errors when 503s rise without deadline timeouts. The public error deliberately omits upstream payloads; it does not identify each failure subtype.
+8. Compare `gateway_backend_in_flight` with `gateway_backend_limit` and `gateway_backend_capacity_rejections_total`. Slots include reservations and work still running after caller timeouts. Capacity refusal is local admission failure and does not itself open the upstream circuit. Check stuck backend invocations before raising `MAX_BACKEND_IN_FLIGHT`; each replica has its own budget and unexpired cache hits can still serve while it is full. See [the admission boundary](adr-backend-admission.md).
 
 Synthetic failure commands:
 

@@ -80,7 +80,7 @@ with socket.socket() as sock:
     port = sock.getsockname()[1]
 process = subprocess.Popen(
     ["java", "-cp", "build/test-classes", "portfolio.gateway.Main"],
-    env={**os.environ, "PORT": str(port), "MAX_IN_FLIGHT": "2", "UPSTREAM_TIMEOUT_MS": "1500",
+    env={**os.environ, "PORT": str(port), "MAX_IN_FLIGHT": "2", "MAX_BACKEND_IN_FLIGHT": "2", "UPSTREAM_TIMEOUT_MS": "1500",
          "CACHE_TTL_MS": "10000", "CACHE_CAPACITY": "32",
          "UPSTREAM_URL": f"http://127.0.0.1:{upstream.server_port}/quotes"},
     stdout=subprocess.DEVNULL,
