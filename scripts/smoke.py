@@ -3,7 +3,7 @@
 import concurrent.futures, json, os, socket, subprocess, threading, time, urllib.request, urllib.error
 with socket.socket() as sock:
     sock.bind(("127.0.0.1", 0)); port = sock.getsockname()[1]
-process = subprocess.Popen(["java", "-cp", "build/test-classes", "portfolio.gateway.Main"], env={**os.environ, "PORT": str(port), "MAX_IN_FLIGHT": "2"}, stdout=subprocess.DEVNULL)
+process = subprocess.Popen(["java", "-cp", "build/test-classes", "portfolio.gateway.Main"], env={**os.environ, "PORT": str(port), "MAX_IN_FLIGHT": "2", "MAX_BACKEND_IN_FLIGHT": "2"}, stdout=subprocess.DEVNULL)
 def get(path, method="GET"):
     try:
         response = urllib.request.urlopen(urllib.request.Request(f"http://localhost:{port}{path}", method=method), timeout=3)
@@ -33,6 +33,9 @@ try:
     assert get("/quotes?symbol=DEMO")[0] == 200  # Cache still serves during outage.
     text = get("/metrics")[2]
     assert "gateway_timeouts_total 1" in text and "gateway_circuit_state 1" in text
+    assert "gateway_backend_limit 2\n" in text
+    backend_slots = int(next(line.split()[1] for line in text.splitlines() if line.startswith("gateway_backend_in_flight ")))
+    assert 0 <= backend_slots <= 2
     time.sleep(2.1)
     assert get("/quotes?symbol=RECOVERED")[0] == 200
     barrier = threading.Barrier(12)

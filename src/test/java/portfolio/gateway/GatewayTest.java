@@ -15,7 +15,9 @@ public final class GatewayTest {
     public static void main(String[] args) throws Exception {
         breakerRecovery(); cacheExpiryAndCapacity(); singleFlight(); timeoutCancellation();
         bodyBoundaryAndDecoding(); bodyOverflowCancellation(); lateCompletionRecovery();
-        System.out.println("PASS: 7 Java invariants (breaker generations, cache bounds/TTL, coalescing, deadline cancellation, body byte boundary/decoding, overflow cancellation, late completion isolation/recovery)");
+        BackendAdmissionTest.taskLifecycle(); BackendAdmissionTest.heldSlotRecovery();
+        BackendAdmissionTest.shutdownRetainsRunningSlot(); BackendAdmissionTest.shutdownRejectionAndProbeAbandonment();
+        System.out.println("PASS: 11 Java invariants (breaker generations, cache bounds/TTL, coalescing, deadline cancellation, body byte boundary/decoding, overflow cancellation, late completion isolation/recovery, backend task lifecycle, retained-slot recovery, shutdown retention, rejection/probe abandonment)");
     }
     static void check(boolean value, String message) { if (!value) throw new AssertionError(message); }
     static CircuitBreaker breaker() { return new CircuitBreaker(5, Duration.ofSeconds(1), System::nanoTime); }

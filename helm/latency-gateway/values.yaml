@@ -8,6 +8,7 @@ resources:
   limits: {cpu: "1", memory: "384Mi"}
 config:
   maxInFlight: 64
+  maxBackendInFlight: 64
   upstreamTimeoutMs: 120
   cacheTtlMs: 2000
   cacheCapacity: 256
