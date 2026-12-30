@@ -9,6 +9,8 @@
 7. The real HTTP upstream has a 65,536-byte response-body limit. Oversized, truncated and non-200 bodies become uncached upstream failures and contribute to the circuit breaker. Check upstream response sizes and transport errors when 503s rise without deadline timeouts. The public error deliberately omits upstream payloads; it does not identify each failure subtype.
 8. Compare `gateway_backend_in_flight` with `gateway_backend_limit` and `gateway_backend_capacity_rejections_total`. Slots include reservations and work still running after caller timeouts. Capacity refusal is local admission failure and does not itself open the upstream circuit. Check stuck backend invocations before raising `MAX_BACKEND_IN_FLIGHT`; each replica has its own budget and unexpired cache hits can still serve while it is full. See [the admission boundary](adr-backend-admission.md).
 
+For a local reproduction, run `./scripts/test.sh` and inspect `build/outage-report.json` (or the CI `http-outage-report` artifact). The [controlled outage decision](adr-http-outage.md) explains the sampled slot gauges, distinct capacity/handler rejection counters and recovery phases. Its remote handlers can remain held after local slots drain: investigate upstream-side work separately. The fixture's 60-second TTL and short waves do not validate cache availability throughout a longer outage or justify increasing limits.
+
 Synthetic failure commands:
 
 ```sh

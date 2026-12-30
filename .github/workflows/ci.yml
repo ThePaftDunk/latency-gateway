@@ -9,5 +9,11 @@ jobs:
       - uses: actions/setup-java@v4
         with: {distribution: temurin, java-version: '21'}
       - run: ./scripts/test.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: http-outage-report
+          path: build/outage-report.json
+          if-no-files-found: warn
       - uses: azure/setup-helm@v4.3.0
       - run: helm lint helm/latency-gateway
